@@ -78,7 +78,7 @@ local function Create()
             local num = GuildControlGetNumRanks and GuildControlGetNumRanks() or 0
             if not RS:IsGuildMasterMe() or num == 0 then return end
             local r = RS:GuildRule()
-            local v = { view = r.view, edit = r.edit }
+            local v = { view = r.view, edit = r.edit, remove = RS.RemoveLimit(r) }
             if v[key] == nil then
                 v[key] = 0
             elseif v[key] + 1 >= num - 1 then
@@ -86,15 +86,16 @@ local function Create()
             else
                 v[key] = v[key] + 1
             end
-            RS:SetGuildRule(v.view, v.edit)
+            RS:SetGuildRule(v.view, v.edit, v.remove)
         end)
         btn.key = key
         return btn
     end
     f.viewBtn = RankPicker("view", "Who sees the list:", -196)
-    f.editBtn = RankPicker("edit", "Who can change it:", -224)
+    f.editBtn = RankPicker("edit", "Who can add & edit:", -224)
+    f.removeBtn = RankPicker("remove", "Who can remove:", -252)
 
-    local info = Text(f, "GameFontDisableSmall", "TOPLEFT", x, -256)
+    local info = Text(f, "GameFontDisableSmall", "TOPLEFT", x, -284)
     info:SetWidth(340)
     info:SetSpacing(2)
     info:SetText(
@@ -102,13 +103,14 @@ local function Create()
         "for every member, so everyone keeps the same list. Officers (every rank named \"Officer\", " ..
         "e.g. Officer Alt) pass it on while the Guild Master is offline.\n\n" ..
         "Who sees the list: who receives the guild list and community notes.\n" ..
-        "Who can change it: whose additions, edits and removals count. Everyone else can read " ..
-        "the list but not change it.\n\n" ..
+        "Who can add & edit: whose new entries and note changes count.\n" ..
+        "Who can remove: whose removals count.\n" ..
+        "Everyone else can read the list but not change it.\n\n" ..
         "Without a rule, every member can see and change the list.\n\n" ..
         "Only members of this guild who run Red Flag Sync take part, and nothing is ever posted " ..
         "in chat. Personal lists and personal notes are never sent.")
     -- grow the window to fit the text (font sizes differ between UI setups)
-    f:SetHeight(256 + info:GetStringHeight() + 24)
+    f:SetHeight(284 + info:GetStringHeight() + 24)
 
     frame = f
 end
@@ -122,8 +124,9 @@ function RS:UpdateSettings()
     local d = self:GuildData(false)
     local r = self:GuildRule()
     local gm = self:IsGuildMasterMe()
-    for _, btn in ipairs({ frame.viewBtn, frame.editBtn }) do
-        btn:SetText(self:RankText(r[btn.key]))
+    local shown = { view = r.view, edit = r.edit, remove = self.RemoveLimit(r) }
+    for _, btn in ipairs({ frame.viewBtn, frame.editBtn, frame.removeBtn }) do
+        btn:SetText(self:RankText(shown[btn.key]))
         btn:SetEnabled(gm and true or false)
     end
     frame.ruleBy:SetText(gm and "(you are the Guild Master)" or "(set by the Guild Master)")
@@ -131,7 +134,16 @@ function RS:UpdateSettings()
     local ok, reason = self:SyncAllowed()
     frame.status:SetText((ok and "|cff40ff40Sync active.|r" or ("|cffff8040" .. reason .. "|r"))
         .. "\nLast full sync: " .. FormatDate(d and d.lastSync)
-        .. (self:MeCanEdit() and "" or "\n|cffffd100You can read the guild list but not change it.|r"))
+        .. self:MyPermissionText())
+end
+
+-- what my rank may do with the guild list (empty when everything)
+function RS:MyPermissionText()
+    local add, remove = self:MeCanEdit(), self:MeCanRemove()
+    if add and remove then return "" end
+    if add then return "\n|cffffd100You can add and edit, but not remove.|r" end
+    if remove then return "\n|cffffd100You can remove, but not add or edit.|r" end
+    return "\n|cffffd100You can read the guild list but not change it.|r"
 end
 
 function RS:ToggleSettings()

@@ -32,9 +32,13 @@ Restart the game completely after installing.
   nothing is ever posted in chat and flagged players are never contacted.
 - **The Guild Master sets one rule for the whole guild** in `/rfs`:
   - *Who sees the list* – which ranks receive the guild list and community notes
-  - *Who can change it* – whose additions, edits and removals count; everyone else can read but not change
+  - *Who can add & edit* – whose new entries and note changes count
+  - *Who can remove* – whose removals count
 
-  e.g. *All ranks* / *Officer & above*: everyone gets warned, only officers can edit.
+  Everyone else can read the list but not change it.
+
+  e.g. *All ranks* / *Member & above* / *Officer & above*: everyone gets warned, members can add,
+  only officers can remove.
   The rule is the same for every member, so everyone keeps the same list. Without a rule, every member
   can see and change the list.
 - **Officers pass the rule on**, so it reaches everyone even while the Guild Master is offline. Officers
@@ -42,7 +46,7 @@ Restart the game completely after installing.
   can set or change the rule.
 - **Removals stick**: a removed player only comes back if someone adds them again. You get a private
   chat line saying who removed whom.
-- All members need Red Flag Sync 1.1.0 or newer to sync with each other.
+- All members need Red Flag Sync 1.2.0 or newer to sync with each other.
 - Changes sync instantly; on login you catch up on everything you missed.
 - Your **personal list and personal notes are never sent**.
 - Guild lists are **kept** when you leave a guild. A character only sees the list of the guild it is in;

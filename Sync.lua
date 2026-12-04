@@ -29,15 +29,17 @@ local MAX_NOTE = API.MAX_NOTE or 500
 --   R  the guild rule                 GUILD   (sent by the Guild Master's and officers' clients)
 --
 -- Rules (the same on every client, so all lists end up identical)
---   * The Guild Master sets one rule per guild: which ranks see the list (view) and which
---     ranks may change it (edit). Only the Guild Master can set it; the Guild Master's and the
+--   * The Guild Master sets one rule per guild: which ranks see the list (view), which ranks
+--     may add entries and edit notes (edit) and which ranks may remove entries (remove). Only the Guild Master can set it; the Guild Master's and the
 --     officers' clients pass it on (officer = a rank whose name contains "Officer", e.g.
 --     "Officer" and "Officer Alt" - only the Guild Master can name ranks, so this cannot be
 --     faked). Without a rule every member may see and change the list.
---   * List data (U, D, B) is only taken from members whose rank may change the list. Sender
---     names are authenticated by the server, so this cannot be faked; GUILD-channel messages
---     only come from real guild members.
---   * Members who may not change the list cannot edit it locally either, so their copy never
+--   * List data (U, D, B) is judged by its sender: additions and edits only count from members
+--     who may add, removals only from members who may remove. Sender names are authenticated
+--     by the server, so this cannot be faked; GUILD-channel messages only come from real guild
+--     members. Only members who may do both answer sync requests, so nobody can hold back a
+--     change they are not allowed to pass on.
+--   * Members cannot make changes locally that their rank may not make, so their copy never
 --     drifts away from everyone else's.
 --   * Every version of an entry is ranked the same way everywhere: a removal beats every
 --     version made before it (also note edits made by someone who had not seen the removal
@@ -46,7 +48,7 @@ local MAX_NOTE = API.MAX_NOTE or 500
 --   * Every guild has its own list; every message carries the guild key; mismatches are rejected.
 --   * Red Flag's personal list and personal notes are never touched by this addon.
 local PREFIX = "RedFlagSync"
-local PROTO = 3 -- 3: guild rule set by the Guild Master (1.1.0); older clients cannot take part
+local PROTO = 4 -- 4: separate add and remove permissions (1.2.0); older clients cannot take part
 
 local defaults = {
     global = {
@@ -301,7 +303,7 @@ end
 -- Removing a player removes every copy of them: an entry added by name and the entry with
 -- their GUID can exist side by side until someone sees the player.
 function provider:Remove(kind, id)
-    if not RS:CheckCanEdit() then return end
+    if not RS:CheckCanRemove() then return end
     local old = self:Get(kind, id)
     if not old then return end
     local targets = { old }
@@ -345,7 +347,7 @@ end
 
 -- a player with a GUID was seen: fill in GUIDs of entries added by name, track renames
 function RS:PlayerSeen(info)
-    if not self:MeCanEdit() then return end -- would change the list
+    if not self:MeCanAll() then return end -- replaces entries (adds one, removes another)
     local players = List("players")
     if not players or not info.guid then return end
     local n, r = info.name, info.realm
@@ -439,12 +441,19 @@ function RS:SyncAllowed()
     return true
 end
 
--- The guild rule: { view = rank index or nil, edit = rank index or nil, mod, by }
+-- The guild rule: { view, edit, remove = rank index or nil, rv = 2, mod, by }
 -- (rank index 0 = Guild Master; nil = every member). Without a rule: {}.
+-- Rules from 1.1.0 had no separate remove permission (no rv): removing needed the edit rank.
 function RS:GuildRule()
     local d = self:GuildData(false)
     return (d and type(d.rule) == "table") and d.rule or {}
 end
+
+local function RemoveLimit(r)
+    if r.rv then return r.remove end
+    return r.edit
+end
+RS.RemoveLimit = RemoveLimit
 
 function RS:RebuildGuildMembers()
     wipe(guildMembers)
@@ -496,13 +505,16 @@ local function RankOK(name, limit, known)
     return known and limit == nil or false
 end
 
--- may this member change the list (= is their data taken in)?
+-- may this member add entries and edit notes (= are their additions and edits taken in)?
 function RS:CanEdit(name, known) return RankOK(name, self:GuildRule().edit, known) end
+
+-- may this member remove entries (= are their removals taken in)?
+function RS:CanRemove(name, known) return RankOK(name, RemoveLimit(self:GuildRule()), known) end
 
 -- does this member receive the list? (whoever may change it may also see it)
 function RS:CanView(name, known)
     local r = self:GuildRule()
-    return RankOK(name, r.view, known) or RankOK(name, r.edit, known)
+    return RankOK(name, r.view, known) or RankOK(name, r.edit, known) or RankOK(name, RemoveLimit(r), known)
 end
 
 local function IsGuildMaster(name) return MemberRank(name) == 0 end
@@ -549,12 +561,15 @@ local function MyRank()
 end
 RS.MyRank = MyRank
 
-function RS:MeCanEdit()
-    local limit = self:GuildRule().edit
+local function MeAllowed(limit)
     if limit == nil then return true end
     local rank = MyRank()
     return rank ~= nil and rank <= limit
 end
+
+function RS:MeCanEdit() return MeAllowed(self:GuildRule().edit) end
+function RS:MeCanRemove() return MeAllowed(RemoveLimit(self:GuildRule())) end
+function RS:MeCanAll() return self:MeCanEdit() and self:MeCanRemove() end
 
 function RS:IsGuildMasterMe() return MyRank() == 0 end
 
@@ -574,10 +589,18 @@ function RS:RankText(limit)
     return ((rankName and rankName ~= "") and rankName or ("Rank " .. limit)) .. " & above"
 end
 
--- local edits are refused (with a message) when my rank may not change the list
+-- local changes are refused (with a message) when my rank may not make them
 function RS:CheckCanEdit()
     if self:MeCanEdit() then return true end
-    Print(("Only %s can change the guild list (set by the Guild Master)."):format(self:RankText(self:GuildRule().edit)))
+    Print(("Only %s can add to the guild list or edit its notes (set by the Guild Master).")
+        :format(self:RankText(self:GuildRule().edit)))
+    return false
+end
+
+function RS:CheckCanRemove()
+    if self:MeCanRemove() then return true end
+    Print(("Only %s can remove entries from the guild list (set by the Guild Master).")
+        :format(self:RankText(RemoveLimit(self:GuildRule()))))
     return false
 end
 
@@ -677,7 +700,8 @@ end
 local function SanitizeRule(r)
     if type(r) ~= "table" or type(r.mod) ~= "number" or r.mod > Now() + 86400 then return nil end
     local function rank(v) return (type(v) == "number" and v >= 0 and v < 20) and math.floor(v) or nil end
-    return { view = rank(r.view), edit = rank(r.edit), mod = r.mod, by = str(r.by, 64) }
+    return { view = rank(r.view), edit = rank(r.edit), remove = rank(r.remove), rv = r.rv and 2 or nil,
+             mod = r.mod, by = str(r.by, 64) }
 end
 
 -- a rule only counts when it comes straight from the Guild Master's or an officer's client
@@ -691,8 +715,8 @@ function RS:MergeRule(r, sender)
     if not r or not d then return end
     if type(d.rule) == "table" and (d.rule.mod or 0) >= r.mod then return end
     d.rule = r
-    Print(("Guild list rule (set by the Guild Master): visible to %s, changes by %s.")
-        :format(self:RankText(r.view), self:RankText(r.edit)))
+    Print(("Guild list rule (set by the Guild Master): visible to %s, adding by %s, removing by %s.")
+        :format(self:RankText(r.view), self:RankText(r.edit), self:RankText(RemoveLimit(r))))
     API.Refresh()
     self:UpdateSettings()
 end
@@ -747,13 +771,14 @@ function RS:BroadcastRule(force)
     self:SendSync({ t = "R", rule = d.rule }, "GUILD")
 end
 
--- Guild Master only: set the rule (view/edit = rank index or nil)
-function RS:SetGuildRule(view, edit)
+-- Guild Master only: set the rule (view/edit/remove = rank index or nil)
+function RS:SetGuildRule(view, edit, remove)
     if not self:IsGuildMasterMe() then return end
     local d = self:GuildData(true)
     if not d then return end
     local old = type(d.rule) == "table" and d.rule or {}
-    d.rule = { view = view, edit = edit, mod = math.max(Now(), (old.mod or 0) + 1), by = MyName() }
+    d.rule = { view = view, edit = edit, remove = remove, rv = 2,
+               mod = math.max(Now(), (old.mod or 0) + 1), by = MyName() }
     self:BroadcastRule(true)
     API.Refresh()
     self:UpdateSettings()
@@ -784,11 +809,16 @@ end
 -- Receiving
 ------------------------------------------------------------------------
 
-local function MergeTable(kind, t)
+-- merge the entries of a dump/batch; additions and edits only if the sender may add,
+-- removals only if the sender may remove
+local function MergeTable(kind, t, sender)
     local changed = 0
     if type(t) ~= "table" then return 0 end
+    local canAdd, canRemove = RS:CanEdit(sender, true), RS:CanRemove(sender, true)
     for _, e in pairs(t) do
-        if RS:MergeEntry(kind, e) then changed = changed + 1 end
+        if type(e) == "table" and ((e.del and canRemove) or (not e.del and canAdd)) then
+            if RS:MergeEntry(kind, e) then changed = changed + 1 end
+        end
     end
     return changed
 end
@@ -830,9 +860,10 @@ function RS:OnCommReceived(prefix, message, dist, sender)
     -- a dump from the Guild Master carries the rule; take it before judging the entries
     if msg.t == "D" and msg.rule ~= nil then self:MergeRule(msg.rule, sender) end
 
-    -- list data only counts from members whose rank may change the list (the same rule on
+    -- list data only counts from members whose rank may make that change (the same rule on
     -- every client, so everyone keeps the same list)
-    if (msg.t == "U" or msg.t == "D" or msg.t == "B") and not self:CanEdit(sender, true) then
+    if (msg.t == "U" or msg.t == "D" or msg.t == "B")
+        and not self:CanEdit(sender, true) and not self:CanRemove(sender, true) then
         return Debug("%s: %s ignored - their rank may not change the guild list", sender, msg.t)
     end
 
@@ -842,6 +873,11 @@ function RS:OnCommReceived(prefix, message, dist, sender)
         if type(msg.e) ~= "table" or not StampMatches(msg.e.ed, sender) then
             return Debug("%s: update dropped - editor stamp %s", sender, tostring(type(msg.e) == "table" and msg.e.ed))
         end
+        if msg.e.del and not self:CanRemove(sender, true) then
+            return Debug("%s: removal ignored - their rank may not remove", sender)
+        elseif not msg.e.del and not self:CanEdit(sender, true) then
+            return Debug("%s: change ignored - their rank may not add or edit", sender)
+        end
         if self:MergeEntry(msg.k, msg.e) then API.Refresh() end
 
     elseif msg.t == "Q" then
@@ -849,7 +885,9 @@ function RS:OnCommReceived(prefix, message, dist, sender)
         self:BroadcastRule() -- Guild Master / officers: make sure the newcomer knows the rule
         if msg.d == self:Digest() then return Debug("%s asked for a sync - lists already equal", sender) end
         -- only members whose data counts answer, and only to members who may see the list
-        if not self:MeCanEdit() then return Debug("not answering %s - my rank may not change the list", sender) end
+        if not self:MeCanAll() then
+            return Debug("not answering %s - my rank may not both add and remove", sender)
+        end
         if not self:CanView(sender, true) then
             return Debug("not answering %s - their rank may not see the guild list", sender)
         end
@@ -858,7 +896,7 @@ function RS:OnCommReceived(prefix, message, dist, sender)
             if not pendingAnswers[sender] then return end
             pendingAnswers[sender] = nil
             -- re-checked right before data leaves this client
-            if not RS:SyncAllowed() or not RS:MeCanEdit() or not RS:CanView(sender, true) then return end
+            if not RS:SyncAllowed() or not RS:MeCanAll() or not RS:CanView(sender, true) then return end
             RS:SendSync({ t = "C", r = sender }, "GUILD")
             RS:SendSync(FullDump(), "WHISPER", sender, "BULK")
         end)
@@ -872,11 +910,11 @@ function RS:OnCommReceived(prefix, message, dist, sender)
     elseif msg.t == "D" then
         if dist ~= "WHISPER" then return end
         local p, g = type(msg.p) == "table" and msg.p or {}, type(msg.g) == "table" and msg.g or {}
-        local changed = MergeTable("players", p) + MergeTable("guilds", g)
+        local changed = MergeTable("players", p, sender) + MergeTable("guilds", g, sender)
 
         -- send back what we have that the dump lacked or had older (only if my data counts)
         local d = self:GuildData(true)
-        if self:MeCanEdit() then
+        if self:MeCanEdit() or self:MeCanRemove() then
             local back, any = { t = "B", p = {}, g = {} }, false
             for kind, theirs in pairs({ players = p, guilds = g }) do
                 local out = kind == "players" and back.p or back.g
@@ -899,7 +937,7 @@ function RS:OnCommReceived(prefix, message, dist, sender)
         self:UpdateSettings()
 
     elseif msg.t == "B" then
-        local changed = MergeTable("players", msg.p) + MergeTable("guilds", msg.g)
+        local changed = MergeTable("players", msg.p, sender) + MergeTable("guilds", msg.g, sender)
         if changed > 0 then API.Refresh() end
     end
 end
@@ -1013,7 +1051,8 @@ function RS:PrintStatus()
     for _ in pairs(guildMembers) do n = n + 1 end
     Print("Sync: " .. (ok and "active" or reason))
     local r = self:GuildRule()
-    Print(("Guild rule: visible to %s, changes by %s%s"):format(self:RankText(r.view), self:RankText(r.edit),
+    Print(("Guild rule: visible to %s, adding by %s, removing by %s%s"):format(self:RankText(r.view),
+        self:RankText(r.edit), self:RankText(RemoveLimit(r)),
         r.mod and (" (set " .. date("%Y-%m-%d %H:%M", r.mod) .. ")") or " (none set - everyone)"))
     local names = {}
     for idx in pairs(OfficerRanks()) do
