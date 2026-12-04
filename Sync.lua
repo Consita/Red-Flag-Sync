@@ -132,8 +132,50 @@ end
 function RS:CurrentGuildKey()
     if not IsInGuild() then return nil end
     local gName, _, _, gRealm = GetGuildInfo("player")
-    if not gName then return nil end
+    if not gName or gName == "" then return nil end
+    -- WoW Forever hides realms: the client has reported internal realm names and later "",
+    -- so the guild name alone identifies the guild there
+    if IS_FOREVER then return gName .. "-" end
     return gName .. "-" .. NormRealm(gRealm)
+end
+
+-- guild name part of a guild key (guild names contain no hyphens)
+local function GuildNameOfKey(key)
+    return type(key) == "string" and key:match("^([^%-]*)") or nil
+end
+
+-- do two guild keys mean the same guild? (WoW Forever: same guild name, any realm part)
+local function SameGuild(a, b)
+    if type(a) ~= "string" or type(b) ~= "string" then return false end
+    if IS_FOREVER then return GuildNameOfKey(a):lower() == GuildNameOfKey(b):lower() end
+    return a == b
+end
+
+-- WoW Forever: lists stored under an older key of the same guild (with a realm part that
+-- the client no longer reports) are merged into the current one. Nothing is lost: for every
+-- entry the newest version wins.
+local function MergeOldGuildKeys(lists, key)
+    local old = {}
+    for k, d in pairs(lists) do
+        if k ~= key and k ~= "?" and type(d) == "table" and SameGuild(k, key) then old[#old + 1] = k end
+    end
+    for _, k in ipairs(old) do
+        local src = lists[k]
+        local dst = lists[key] or { players = {}, guilds = {} }
+        for _, kind in ipairs({ "players", "guilds" }) do
+            dst[kind] = dst[kind] or {}
+            for id, e in pairs(type(src[kind]) == "table" and src[kind] or {}) do
+                local cur = dst[kind][id]
+                if type(e) == "table" and (type(cur) ~= "table" or (cur.mod or 0) < (e.mod or 0)) then
+                    dst[kind][id] = e
+                end
+            end
+        end
+        if dst.shareRank == nil then dst.shareRank = src.shareRank end
+        if dst.acceptRank == nil then dst.acceptRank = src.acceptRank end
+        dst.lastSync = math.max(dst.lastSync or 0, src.lastSync or 0)
+        lists[key], lists[k] = dst, nil
+    end
 end
 
 -- The list record of this character's guild (create = make it if missing).
@@ -141,6 +183,7 @@ function RS:GuildData(create)
     local key = self:CurrentGuildKey()
     if not key then return nil end
     local lists = self.db.global.guildLists
+    if IS_FOREVER then MergeOldGuildKeys(lists, key) end
     if not lists[key] and lists["?"] then
         -- old data whose guild wasn't known: the first guild claims it
         lists[key], lists["?"] = lists["?"], nil
@@ -202,8 +245,15 @@ function provider:Find(kind, guid, name, realm)
     local t = List(kind)
     if not t then return nil end
     if kind == "guilds" then
-        realm = NormRealm(realm)
-        local e = name and t[GuildKey(name, realm)]
+        if not name then return nil end
+        if IS_FOREVER then -- realms are hidden there: match the guild by name only
+            local ln = name:lower()
+            for _, e in pairs(t) do
+                if active(e) and e.name:lower() == ln then return e end
+            end
+            return nil
+        end
+        local e = t[GuildKey(name, NormRealm(realm))]
         return active(e) and e or nil
     end
     realm = PlayerRealm(realm)
@@ -255,10 +305,14 @@ function provider:OpenSettings() RS:ToggleSettings() end
 -- Local changes (stamped with me as editor; receivers check that stamp)
 ------------------------------------------------------------------------
 
+-- Editor stamp: my first name. On WoW Forever that is not unique, but every Red Flag Sync
+-- version accepts it (receivers check it against the sender, who the server authenticates).
+local function EditorStamp() return (UnitName("player")) end
+
 function RS:Commit(kind, entry)
     local d = self:GuildData(true)
     if not d then return false end
-    entry.ed = MyName()
+    entry.ed = EditorStamp()
     d[kind][entry.id] = entry
     self:BroadcastEntry(kind, entry)
     API.Refresh()
@@ -320,7 +374,9 @@ function RS:PurgeTombstones()
 end
 
 ------------------------------------------------------------------------
--- Leaving a guild: a guild list only exists while one of my characters is in that guild.
+-- Guild membership of my characters (bookkeeping only).
+-- Guild lists are never deleted automatically, even when none of my characters is in that
+-- guild anymore; the list is simply not shown while this character is not in the guild.
 ------------------------------------------------------------------------
 
 local function CharKey()
@@ -329,37 +385,10 @@ local function CharKey()
     return name .. "-" .. MyRealm()
 end
 
-function RS:DropGuildList(key)
-    local lists = self.db.global.guildLists
-    local d = lists[key]
-    if not d then return end
-    lists[key] = nil
-    local count = 0
-    for _, kind in ipairs({ "players", "guilds" }) do
-        for _, e in pairs(type(d[kind]) == "table" and d[kind] or {}) do
-            if type(e) == "table" then
-                if active(e) then count = count + 1 end
-                API.ForgetPersonalNote(kind, e) -- only if it is on no other list
-            end
-        end
-    end
-    Print(("You are no longer in <%s>, so its guild list (%d entr%s) was deleted. Your personal list is unchanged.")
-        :format((strsplit("-", key)), count, count == 1 and "y" or "ies"))
-    API.Refresh()
-end
-
 function RS:CheckGuildMembership()
     local key = self:CurrentGuildKey()
     if IsInGuild() and not key then return end -- guild info not loaded yet: decide later
-    local chars = self.db.global.characters
-    local me = CharKey()
-    local prev = chars[me]
-    chars[me] = key or false
-    if not prev or prev == key then return end
-    for _, g in pairs(chars) do
-        if g == prev then return end -- another of my characters is still in that guild
-    end
-    self:DropGuildList(prev)
+    self.db.global.characters[CharKey()] = key or false
 end
 
 function RS:ScheduleGuildCheck(delay)
@@ -371,9 +400,17 @@ end
 ------------------------------------------------------------------------
 
 local guildMembers = {}   -- CanonName (and, except on WoW Forever, the short name) -> rankIndex (0 = guild master)
+local firstNames = {}     -- WoW Forever: lower-case first name -> rankIndex, or false if several members share it
 local onlineMembers = {}  -- full names currently online
 local pendingAnswers = {} -- requester -> true while we wait to answer
+local answerers = {}      -- CanonName -> GetTime() of their "C" (over GUILD) answering my request
 local lastRosterRequest = 0
+local rosterSample        -- one roster name as the client reports it (for /rfs status)
+
+-- /rfs debug: explains in chat what is sent and why messages are dropped
+local function Debug(fmt, ...)
+    if RS.debug then Print("|cff888888[sync] " .. fmt:format(...) .. "|r") end
+end
 
 local function RequestRoster()
     if GetTime() - lastRosterRequest < 10 then return end
@@ -398,6 +435,7 @@ end
 
 function RS:RebuildGuildMembers()
     wipe(guildMembers)
+    wipe(firstNames)
     wipe(onlineMembers)
     if IsInGuild() then
         local myRealm = MyRealm():lower()
@@ -406,8 +444,14 @@ function RS:RebuildGuildMembers()
             local full, _, rankIndex, _, _, _, _, _, online = GetGuildRosterInfo(i)
             local key = CanonName(full)
             if key then
+                rosterSample = rosterSample or full
                 guildMembers[key] = rankIndex
-                if not IS_FOREVER then -- first names alone are not unique on WoW Forever
+                if IS_FOREVER then
+                    -- first names are not unique there; only a first name that a single member
+                    -- has may stand in for that member (if the client reports names differently)
+                    local first = key:match("^([^%-]+)")
+                    if firstNames[first] == nil then firstNames[first] = rankIndex else firstNames[first] = false end
+                else
                     local short, realm = strsplit("-", key, 2)
                     if realm == myRealm then guildMembers[short] = rankIndex end
                 end
@@ -422,22 +466,35 @@ local function MemberRank(name)
     local key = CanonName(name)
     if not key then return nil end
     if guildMembers[key] then return guildMembers[key] end
-    if not IS_FOREVER then return guildMembers[name:lower()] end
+    if IS_FOREVER then
+        local r = firstNames[key:match("^([^%-]+)")]
+        return r or nil
+    end
+    return guildMembers[name:lower()]
 end
 
--- In our guild right now and at rank `limit` or higher (lower index = higher rank).
-local function RankOK(name, limit)
+-- At rank `limit` or higher (lower index = higher rank); nil limit = every guild member.
+-- known: the sender is already known to be a guild member (e.g. the message came over GUILD).
+local function RankOK(name, limit, known)
     if not name then return false end
     local rank = MemberRank(name)
-    if not rank then
-        RequestRoster() -- maybe they just joined; next message will know
-        return false
-    end
-    return limit == nil or rank <= limit
+    if rank then return limit == nil or rank <= limit end
+    RequestRoster() -- maybe they just joined; next message will know
+    return known and limit == nil or false
 end
 
-function RS:CanShareWith(name) return RankOK(name, GuildSetting("shareRank")) end
-function RS:CanAcceptFrom(name) return RankOK(name, GuildSetting("acceptRank")) end
+function RS:CanShareWith(name, known) return RankOK(name, GuildSetting("shareRank"), known) end
+function RS:CanAcceptFrom(name, known) return RankOK(name, GuildSetting("acceptRank"), known) end
+
+-- Is the sender of this message a member of my guild?
+--   GUILD: only guild members can send on that channel (the server makes sure)
+--   WHISPER: they are on my roster, or they just announced over GUILD that they answer me
+local function IsMember(sender, dist)
+    if dist == "GUILD" then return true end
+    if MemberRank(sender) then return true end
+    local t = answerers[CanonName(sender)]
+    return t ~= nil and GetTime() - t < 120
+end
 
 local function MyRank()
     local _, _, rankIndex = GetGuildInfo("player")
@@ -474,7 +531,9 @@ local function Sanitize(kind, e)
     -- reject timestamps from the future (more than a day): they could never be overwritten
     if e.mod > Now() + 86400 then return nil end
     local name, realm = str(e.name, 64), str(e.realm, 64)
-    if not name or name == "" or not realm or realm == "" then return nil end
+    if not name or name == "" or not realm then return nil end
+    -- WoW Forever reports no realm, so guild entries made there have realm ""
+    if realm == "" and not (IS_FOREVER and kind == "guilds") then return nil end
     local c = {
         id = e.id,
         name = name,
@@ -540,6 +599,7 @@ end
 function RS:SendSync(msg, dist, target, prio)
     msg.v = PROTO
     msg.gk = self:CurrentGuildKey()
+    Debug("send %s via %s%s", msg.t, dist, target and (" to " .. target) or "")
     self:SendCommMessage(PREFIX, self:Serialize(msg), dist, target, prio or "NORMAL")
 end
 
@@ -591,44 +651,64 @@ local function MergeTable(kind, t)
 end
 
 function RS:OnCommReceived(prefix, message, dist, sender)
-    if prefix ~= PREFIX or not sender or IsMe(sender) then return end
+    if prefix ~= PREFIX or type(sender) ~= "string" then return end
+    if issecretvalue and (issecretvalue(sender) or issecretvalue(message)) then return end
+    if IsMe(sender) then return end
     if dist ~= "GUILD" and dist ~= "WHISPER" then return end
     if not self:SyncAllowed() then return end
-    -- whatever the message, the sender must be in our guild right now
-    if not MemberRank(sender) then RequestRoster(); return end
 
     local ok, msg = self:Deserialize(message)
-    if not ok or type(msg) ~= "table" or msg.v ~= PROTO then return end
-    if not msg.gk or msg.gk ~= self:CurrentGuildKey() then return end
+    if not ok or type(msg) ~= "table" then return Debug("%s: unreadable message", sender) end
+    if msg.v ~= PROTO then return Debug("%s: other protocol version (%s)", sender, tostring(msg.v)) end
+    if not SameGuild(msg.gk, self:CurrentGuildKey()) then
+        return Debug("%s: other guild (%s)", sender, tostring(msg.gk))
+    end
+    -- whatever the message, the sender must be in my guild right now
+    if not IsMember(sender, dist) then
+        RequestRoster()
+        return Debug("%s: %s dropped - not found in the guild roster", sender, tostring(msg.t))
+    end
+    local viaGuild = dist == "GUILD"
+    Debug("got %s from %s via %s", tostring(msg.t), sender, dist)
 
     -- receiver-side check: data is only taken from ranks I accept changes from
-    if (msg.t == "U" or msg.t == "D" or msg.t == "B") and not self:CanAcceptFrom(sender) then return end
+    if (msg.t == "U" or msg.t == "D" or msg.t == "B") and not self:CanAcceptFrom(sender, true) then
+        return Debug("%s: %s dropped - rank below \"Accept changes from\"", sender, msg.t)
+    end
 
     if msg.t == "U" then
         if msg.k ~= "players" and msg.k ~= "guilds" then return end
         -- a direct update must be authored by the one sending it
         if type(msg.e) ~= "table" or not StampMatches(msg.e.ed, sender) then
-            return
+            return Debug("%s: update dropped - editor stamp %s", sender, tostring(type(msg.e) == "table" and msg.e.ed))
         end
         if self:MergeEntry(msg.k, msg.e) then API.Refresh() end
 
     elseif msg.t == "Q" then
-        if dist ~= "GUILD" or msg.d == self:Digest() then return end
+        if not viaGuild then return end
+        if msg.d == self:Digest() then return Debug("%s asked for a sync - lists already equal", sender) end
         -- only answer people I share with, and only if they'd accept data from my rank
-        if not self:CanShareWith(sender) then return end
-        if type(msg.ar) == "number" and (MyRank() or 99) > msg.ar then return end
+        if not self:CanShareWith(sender, true) then
+            return Debug("not answering %s - rank below \"Share my list with\"", sender)
+        end
+        if type(msg.ar) == "number" and (MyRank() or 99) > msg.ar then
+            return Debug("not answering %s - they don't accept changes from my rank", sender)
+        end
         pendingAnswers[sender] = true
         C_Timer.After(1 + math.random() * 4, function()
             if not pendingAnswers[sender] then return end
             pendingAnswers[sender] = nil
             -- sender-side check, re-done right before data leaves this client
-            if not RS:SyncAllowed() or not RS:CanShareWith(sender) then return end
+            if not RS:SyncAllowed() or not RS:CanShareWith(sender, true) then return end
             RS:SendSync({ t = "C", r = sender }, "GUILD")
             RS:SendSync(FullDump(), "WHISPER", sender, "BULK")
         end)
 
     elseif msg.t == "C" then
-        if type(msg.r) == "string" then pendingAnswers[msg.r] = nil end
+        if not viaGuild or type(msg.r) ~= "string" then return end
+        pendingAnswers[msg.r] = nil
+        -- someone answers my request: their dump arrives by whisper, accept it from them
+        if IsMe(msg.r) then answerers[CanonName(sender)] = GetTime() end
 
     elseif msg.t == "D" then
         if dist ~= "WHISPER" then return end
@@ -755,17 +835,37 @@ function RS:OnEnable()
         RequestRoster()
         API.Refresh() -- joined/left a guild: a different guild list applies
         RS:UpdateSettings()
-        RS:ScheduleGuildCheck(3) -- left for good? then that guild's list is deleted
+        RS:ScheduleGuildCheck(3) -- remember which guild this character is in
     end)
     RequestRoster()
-    self:ScheduleGuildCheck(15) -- left/kicked while logged out
+    self:ScheduleGuildCheck(15)
     C_Timer.After(15, function() RS:RequestSync(false) end)
+    -- safety net: compare lists with online members every 10 minutes (members only answer
+    -- when the lists differ, so this costs one tiny guild message)
+    C_Timer.NewTicker(600, function() RS:RequestSync(false) end)
+end
+
+function RS:PrintStatus()
+    local ok, reason = self:SyncAllowed()
+    local d = self:GuildData(false)
+    local n = 0
+    for _ in pairs(guildMembers) do n = n + 1 end
+    Print("Sync: " .. (ok and "active" or reason))
+    Print("Guild key: " .. tostring(self:CurrentGuildKey()) .. "   my name: " .. tostring(MyCanonName()))
+    Print(("Roster: %d names, %d online (example: %s)"):format(n, #onlineMembers, tostring(rosterSample)))
+    Print("List digest: " .. self:Digest() .. "   last full sync: "
+        .. (d and d.lastSync and date("%Y-%m-%d %H:%M", d.lastSync) or "never"))
 end
 
 function RS:SlashCommand(input)
     local cmd = ((input or ""):match("^%s*(%S*)") or ""):lower()
     if cmd == "sync" then
         self:RequestSync(true)
+    elseif cmd == "status" then
+        self:PrintStatus()
+    elseif cmd == "debug" then
+        self.debug = not self.debug
+        Print("Sync debug messages " .. (self.debug and "on (until /reload)." or "off."))
     elseif cmd == "list" then
         API.ShowList("guild", "players")
     else

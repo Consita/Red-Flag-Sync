@@ -38,8 +38,8 @@ Restart the game completely after installing.
   These are per-player settings – every client applies its own.
 - Changes sync instantly; on login you catch up on everything you missed.
 - Your **personal list and personal notes are never sent**.
-- When **none of your characters is in a guild anymore**, that guild's list is deleted automatically.
-  Use *Add to Personal* first for anything you want to keep.
+- Guild lists are **kept** when you leave a guild. A character only sees the list of the guild it is in;
+  rejoin the guild and its list is back.
 
 ## Commands
 | Command | |
@@ -47,6 +47,8 @@ Restart the game completely after installing.
 | `/rfs` | Open the Red Flag Sync settings |
 | `/rfs sync` | Request a sync from online guild members |
 | `/rfs list` | Open the guild list |
+| `/rfs status` | Show sync status (guild, roster, last sync) |
+| `/rfs debug` | Explain in chat what is sent and why messages are dropped (until /reload) |
 
 ## Compatibility
 Red Flag Sync only uses Red Flag's stable add-on interface (`RedFlagAPI` version 1), so it keeps

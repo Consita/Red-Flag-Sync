@@ -109,8 +109,7 @@ local function Create()
         "These apply to your client only. Every player sets their own, so to keep the list " ..
         "among officers, every officer needs the same settings.\n\n" ..
         "Only members of this guild who run Red Flag Sync take part, and nothing is ever posted " ..
-        "in chat. Personal lists and personal notes are never sent. When none of your characters " ..
-        "is in a guild anymore, its guild list is deleted.")
+        "in chat. Personal lists and personal notes are never sent.")
     -- grow the window to fit the text (font sizes differ between UI setups)
     f:SetHeight(228 + info:GetStringHeight() + 24)
 
