@@ -30,12 +30,19 @@ Restart the game completely after installing.
 ## Sync & privacy
 - Syncs **only with members of your own guild** who run Red Flag Sync, in the background –
   nothing is ever posted in chat and flagged players are never contacted.
-- **Both sides check** every message against the current guild roster and the rank settings:
-  - *Share my list with* – who your client sends the list to
-  - *Accept changes from* – whose additions, edits and removals your client takes in
+- **The Guild Master sets one rule for the whole guild** in `/rfs`:
+  - *Who sees the list* – which ranks receive the guild list and community notes
+  - *Who can change it* – whose additions, edits and removals count; everyone else can read but not change
 
   e.g. *All ranks* / *Officer & above*: everyone gets warned, only officers can edit.
-  These are per-player settings – every client applies its own.
+  The rule is the same for every member, so everyone keeps the same list. Without a rule, every member
+  can see and change the list.
+- **Officers pass the rule on**, so it reaches everyone even while the Guild Master is offline. Officers
+  are all ranks whose name contains "Officer" (e.g. *Officer* and *Officer Alt*); only the Guild Master
+  can set or change the rule.
+- **Removals stick**: a removed player only comes back if someone adds them again. You get a private
+  chat line saying who removed whom.
+- All members need Red Flag Sync 1.1.0 or newer to sync with each other.
 - Changes sync instantly; on login you catch up on everything you missed.
 - Your **personal list and personal notes are never sent**.
 - Guild lists are **kept** when you leave a guild. A character only sees the list of the guild it is in;

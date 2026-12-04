@@ -23,16 +23,6 @@ local function FormatDate(t)
     return t and date("%Y-%m-%d %H:%M", t) or "never"
 end
 
-local function RankText(limit)
-    if limit == nil then return "All ranks" end
-    if limit == 0 then
-        local gm = GuildControlGetRankName and GuildControlGetRankName(1)
-        return ((gm and gm ~= "") and gm or "Guild Master") .. " only"
-    end
-    local rankName = GuildControlGetRankName and GuildControlGetRankName(limit + 1)
-    return ((rankName and rankName ~= "") and rankName or ("Rank " .. limit)) .. " & above"
-end
-
 local function Create()
     local f = CreateFrame("Frame", "RedFlagSyncSettings", UIParent, "BasicFrameTemplateWithInset")
     f:SetSize(380, 440)
@@ -76,42 +66,49 @@ local function Create()
     f.status = Text(f, "GameFontHighlightSmall", "TOPLEFT", x, -126)
     f.status:SetWidth(340)
 
-    -- rank pickers cycle: All ranks -> Guild Master -> next rank & above -> ... -> All ranks
+    -- The guild rule: set by the Guild Master, the same for every member.
+    -- Pickers cycle: All ranks -> Guild Master only -> next rank & above -> ... -> All ranks
+    f.ruleHeader = Text(f, "GameFontNormal", "TOPLEFT", x, -172)
+    f.ruleHeader:SetText("Guild rule")
+    f.ruleBy = Text(f, "GameFontDisableSmall", "LEFT", f.ruleHeader, "RIGHT", 8, 0)
     local function RankPicker(key, label, y)
         Text(f, "GameFontHighlight", "TOPLEFT", x, y):SetText(label)
         local btn = Button(f, "", 170, "TOPLEFT", x + 160, y + 4)
         btn:SetScript("OnClick", function()
-            local d = RS:GuildData(true) -- ranks are stored per guild
             local num = GuildControlGetNumRanks and GuildControlGetNumRanks() or 0
-            if not d or num == 0 then return end
-            if d[key] == nil then
-                d[key] = 0
-            elseif d[key] + 1 >= num - 1 then
-                d[key] = nil -- "lowest rank & above" would equal all ranks
+            if not RS:IsGuildMasterMe() or num == 0 then return end
+            local r = RS:GuildRule()
+            local v = { view = r.view, edit = r.edit }
+            if v[key] == nil then
+                v[key] = 0
+            elseif v[key] + 1 >= num - 1 then
+                v[key] = nil -- "lowest rank & above" would equal all ranks
             else
-                d[key] = d[key] + 1
+                v[key] = v[key] + 1
             end
-            RS:UpdateSettings()
+            RS:SetGuildRule(v.view, v.edit)
         end)
         btn.key = key
         return btn
     end
-    f.shareBtn = RankPicker("shareRank", "Share my list with:", -168)
-    f.acceptBtn = RankPicker("acceptRank", "Accept changes from:", -196)
+    f.viewBtn = RankPicker("view", "Who sees the list:", -196)
+    f.editBtn = RankPicker("edit", "Who can change it:", -224)
 
-    local info = Text(f, "GameFontDisableSmall", "TOPLEFT", x, -228)
+    local info = Text(f, "GameFontDisableSmall", "TOPLEFT", x, -256)
     info:SetWidth(340)
     info:SetSpacing(2)
     info:SetText(
-        "Each guild has its own guild list. These settings apply to the guild of this character.\n\n" ..
-        "Share my list with: who your client sends guild-list entries and community notes to.\n" ..
-        "Accept changes from: whose additions, edits and removals your client takes in.\n\n" ..
-        "These apply to your client only. Every player sets their own, so to keep the list " ..
-        "among officers, every officer needs the same settings.\n\n" ..
+        "Each guild has its own guild list. The Guild Master sets the guild rule; it is the same " ..
+        "for every member, so everyone keeps the same list. Officers (every rank named \"Officer\", " ..
+        "e.g. Officer Alt) pass it on while the Guild Master is offline.\n\n" ..
+        "Who sees the list: who receives the guild list and community notes.\n" ..
+        "Who can change it: whose additions, edits and removals count. Everyone else can read " ..
+        "the list but not change it.\n\n" ..
+        "Without a rule, every member can see and change the list.\n\n" ..
         "Only members of this guild who run Red Flag Sync take part, and nothing is ever posted " ..
         "in chat. Personal lists and personal notes are never sent.")
     -- grow the window to fit the text (font sizes differ between UI setups)
-    f:SetHeight(228 + info:GetStringHeight() + 24)
+    f:SetHeight(256 + info:GetStringHeight() + 24)
 
     frame = f
 end
@@ -123,14 +120,18 @@ function RS:UpdateSettings()
     frame.syncCheck:SetChecked(self.db.global.settings.sync and true or false)
 
     local d = self:GuildData(false)
-    for _, btn in ipairs({ frame.shareBtn, frame.acceptBtn }) do
-        btn:SetText(RankText(d and d[btn.key]))
-        btn:SetEnabled(IsInGuild())
+    local r = self:GuildRule()
+    local gm = self:IsGuildMasterMe()
+    for _, btn in ipairs({ frame.viewBtn, frame.editBtn }) do
+        btn:SetText(self:RankText(r[btn.key]))
+        btn:SetEnabled(gm and true or false)
     end
+    frame.ruleBy:SetText(gm and "(you are the Guild Master)" or "(set by the Guild Master)")
 
     local ok, reason = self:SyncAllowed()
     frame.status:SetText((ok and "|cff40ff40Sync active.|r" or ("|cffff8040" .. reason .. "|r"))
-        .. "\nLast full sync: " .. FormatDate(d and d.lastSync))
+        .. "\nLast full sync: " .. FormatDate(d and d.lastSync)
+        .. (self:MeCanEdit() and "" or "\n|cffffd100You can read the guild list but not change it.|r"))
 end
 
 function RS:ToggleSettings()
